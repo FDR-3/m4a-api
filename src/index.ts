@@ -21,7 +21,8 @@ import { getAnchorWorkSpace, validateIncomingTransactions, confirmTransactionPol
 import { MAINTENANCE_MODE,
 	USE_JITO_BUNDLES, 
 	MAX_RETRY_FETCH,
-	RETRY_TIME_OUT } from "./EnvironmentSettings"
+	RETRY_TIME_OUT,
+	MAX_DEVIATION_BPS } from "./EnvironmentSettings"
 //import { searcher, bundle } from "jito-ts"
 
 //Define your hardcoded fiat stablecoin basket anchors
@@ -50,35 +51,6 @@ export function buildOraclePricePayload(
 ): { data: Array<{ tokenId: number; normalizedPrice18Decimals: BN }>; slot: BN }
 {
 	return { data, slot }
-}
-
-export async function readResponseErrorMessage(response: Response): Promise<string>
-{
-	try
-	{
-		const rawBody = await response.clone().text()
-		if(!rawBody)
-			return 'empty response body'
-
-		try
-		{
-			const parsed: any = JSON.parse(rawBody)
-			if(typeof parsed?.error === 'string')
-				return parsed.error
-			if(typeof parsed?.message === 'string')
-				return parsed.message
-		}
-		catch
-		{
-			//Keep the raw text when the body is not JSON.
-		}
-
-		return rawBody
-	}
-	catch
-	{
-		return 'Unable to read response body'
-	}
 }
 
 export default
@@ -118,7 +90,7 @@ export default
 } satisfies ExportedHandler<Env>
 
 async function bundleProtocolPriceTransactions(request: Request, env: any): Promise<Response>
-{
+{console.log("Received request for bundleProtocolPriceTransactions: \n", request)
 	const program = getAnchorWorkSpace(env)
 
 	if(MAINTENANCE_MODE)
@@ -140,7 +112,7 @@ async function bundleProtocolPriceTransactions(request: Request, env: any): Prom
 	try
 	{
 		//Grab the raw binary array directly from the request strea
-    const [tokenIds, hydratedTransactions] = await getTokenIdsAndSignedTransactionsFromMessageBuffer(request)
+    	const [tokenIds, hydratedTransactions] = await getTokenIdsAndSignedTransactionsFromMessageBuffer(request)
 
 		const transactionSignerPubKey = validateIncomingTransactions(hydratedTransactions, program)
 		console.log("transactionSignerPubKey: ", transactionSignerPubKey.toBase58())
@@ -160,7 +132,7 @@ async function bundleProtocolPriceTransactions(request: Request, env: any): Prom
 
 		//Get median data from Jupiter, Raydium, and Birdeye
 		const data2 = await getMultiSourcePrices(tokenIds, usdcTrueValue, env)
-		//console.log("data2: ", data2)
+		console.log("data2: ", data2)
 
 		/*Using api endpoint below instead of sdk since this wasn't working when deployed to cloud flare's server
 		var searcherClient
@@ -187,7 +159,7 @@ async function bundleProtocolPriceTransactions(request: Request, env: any): Prom
 
 		const payload = buildOraclePricePayload(data2, slot)
 
-
+		console.log("Signer: ", transactionSignerPubKey.toBase58())
 		const createTempOraclePriceDataInstruction = await program.methods.createTempOraclePriceData(payload)
       .accounts({ lendingUserAddress: transactionSignerPubKey })
 			.instruction()
@@ -277,7 +249,7 @@ async function bundleProtocolPriceTransactions(request: Request, env: any): Prom
         lastValidBlockHeight,
         "processed"
       )
-
+		
 			var userTxs = []
 			for(var i=0; i<hydratedTransactions.length; i++)
 			{
@@ -531,17 +503,12 @@ async function getUSDCPrices(tokenIds: number[], usdcTrueValue: BN, env: any)
 
 			data.push({ tokenId: tokenId, normalizedPrice18Decimals: finalPrice18Decimals })
 
-			const tokenDecimals = tokenDecimalHashMap.get(tokenId)
-			if(tokenDecimals === undefined)
-				throw new Error(`Decimal entry not found in hash map for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)//new BN requires tokenDecimals be defined
-			const displayPrice = finalPrice18Decimals.mul(new BN(10).pow(new BN(tokenDecimals)))
-
-			//Format for logging
-			//Pad string out to 19 characters to guarantee the slice logic functions cleanly below $1.00
-			const priceStringClean = displayPrice.toString().padStart(19, '0')
-			const integerPart = Number(priceStringClean.slice(0, -18)).toLocaleString('en-US')
-			const decimalPart = priceStringClean.slice(-18)
-			console.log(`✅ Price Normalized: $${integerPart}.${decimalPart} for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
+      //Pad string out to 19 characters to guarantee the slice logic functions cleanly below $1.00
+      const priceStringClean = finalPrice18Decimals.toString().padStart(19, '0')
+      const integerPart = priceStringClean.slice(0, -18)
+			const formatedIntegerPart = Number(integerPart).toLocaleString('en-US')
+      const decimalPart = priceStringClean.slice(-18)
+      console.log(`Price Normalized: $${formatedIntegerPart}.${decimalPart}`)
 		}
 		else
 		{
@@ -717,15 +684,27 @@ async function fetchJupiterPrice(
 
 		if(!response.ok)
 		{
-			const errorMessage = await readResponseErrorMessage(response)
+			const errorBody = await response.text()
+			let errorMessage = errorBody
+			try
+			{
+				const errorData: any = JSON.parse(errorBody)
+				if(typeof errorData.error === "string")
+					errorMessage = errorData.error
+			}
+			catch
+			{
+				//Keep the response body when it isn't JSON.
+			}
 
-			if(errorMessage.includes("429") || errorMessage.includes("Too many requests"))
+			if(errorMessage.includes("429"))
 			{
 				console.log(`Jupiter returned 429 error: retrying in ${RETRY_TIME_OUT*i*2/1000} seconds`)
 				await sleep(RETRY_TIME_OUT*i*2)//Exponential backoff, but shouldn't be too long for a stale ass price quote.
 				continue
 			}
-			throw new Error(`Source 1 (Jupiter) quote failed for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})\n${errorMessage}`)
+			else
+				throw new Error(`Source 1 (Jupiter) quote failed for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})\n${errorMessage}`)
 		}
 
 		break
@@ -733,11 +712,6 @@ async function fetchJupiterPrice(
 
 	if(response === undefined)
 		throw new Error(`Source 1 (Jupiter) quote unavailable for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
-	if(!response.ok)
-	{
-		const errorMessage = await readResponseErrorMessage(response)
-		throw new Error(`Source 1 (Jupiter) quote failed after ${MAX_RETRY_FETCH} attempts for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})\n${errorMessage}`)
-	}
 
 	const data: any = await response.json()
 	//console.log(`\nJupiter raw data: ${JSON.stringify(data)}`)
@@ -796,7 +770,7 @@ async function fetchRaydiumPrice(
 
 		if(!response.ok)
 		{
-			const errorMessage = await readResponseErrorMessage(response)
+			const errorMessage = await response.text()
 
 			if(errorMessage.includes("429"))
 			{
@@ -804,7 +778,8 @@ async function fetchRaydiumPrice(
 				await sleep(RETRY_TIME_OUT*i*2)//Exponential backoff, but shouldn't be too long for a stale ass price quote.
 				continue
 			}
-			throw new Error(`Source 2 (Raydium) quote failed for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})\n${errorMessage}`)
+			else
+				throw new Error(`Source 2 (Raydium) quote failed for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})\n${errorMessage}`)
 		}
 
 		break
@@ -812,11 +787,6 @@ async function fetchRaydiumPrice(
 
 	if(response === undefined)
 		throw new Error(`Source 2 (Raydium) quote unavailable for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
-	if(!response.ok)
-	{
-		const errorMessage = await readResponseErrorMessage(response)
-		throw new Error(`Source 2 (Raydium) quote failed after ${MAX_RETRY_FETCH} attempts for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})\n${errorMessage}`)
-	}
 	
   const data: any = await response.json()
 	//console.log(`\nRaydium raw data: ${JSON.stringify(data)}`)
@@ -919,9 +889,6 @@ function validateConsensusPrices(prices: priceSource[], tokenId: number): BN
   const sorted = [...prices].sort((a, b) => (a.price.gt(b.price) ? 1 : -1))
   const median = sorted[Math.floor(sorted.length / 2)].price
 
-  //Maximum allowed deviation: 2.0% (200 basis points out of 10,000)
-  const maxDeviationBps = 200
-
   for(let i = 0; i < prices.length; i++)
 	{
     const price = prices[i].price
@@ -929,9 +896,11 @@ function validateConsensusPrices(prices: priceSource[], tokenId: number): BN
     
     //Calculate deviation in basis points: (diff * 10000) / median
     const deviationBps = diff.mul(new BN(10000)).div(median)
+		console.log("MAX_DEVIATION_BPS: ", `(${MAX_DEVIATION_BPS / 100}%).`)
+		console.log("deviationBps: ", `(${deviationBps.toNumber() / 100}%).`)
 
-    if(deviationBps.gt(new BN(maxDeviationBps)))
-      throw new Error(`🚨 ORACLE SECURITY ALERT: ${prices[i].priceSourceName} price source for token ${tokenNamesHashMap.get(tokenId)} deviates by ${(deviationBps.toNumber() / 100).toFixed(2)}% from median, exceeding safety limit (${maxDeviationBps / 100}%). Rejecting prices`)
+    if(deviationBps.gt(new BN(MAX_DEVIATION_BPS)))
+      throw new Error(`🚨 ORACLE SECURITY ALERT: ${prices[i].priceSourceName} price source for token ${tokenNamesHashMap.get(tokenId)} deviates by ${(deviationBps.toNumber() / 100).toFixed(2)}% from median, exceeding safety limit (${MAX_DEVIATION_BPS / 100}%). Rejecting prices`)
   }
 
   //Return the median price as the safe consensus price

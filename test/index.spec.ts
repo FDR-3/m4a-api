@@ -1,7 +1,7 @@
 import { env, createExecutionContext, waitOnExecutionContext, SELF } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
 import BN from 'bn.js';
-import worker, { buildOraclePricePayload, readResponseErrorMessage } from '../src/index';
+import worker, { buildOraclePricePayload } from '../src/index';
 
 // For now, you'll need to do something like this to get a correctly-typed
 // `Request` to pass to `worker.fetch()`.
@@ -37,17 +37,5 @@ describe('Hello World worker', () => {
 			slot,
 		});
 		expect(Object.keys(payload)).toEqual(['data', 'slot']);
-	});
-
-	it('reads a failed response body safely without reusing a consumed stream', async () => {
-		const response = new Response(JSON.stringify({ error: 'rate limited' }), {
-			status: 429,
-			headers: { 'Content-Type': 'application/json' },
-		});
-
-		await response.text();
-
-		const errorMessage = await readResponseErrorMessage(response);
-		expect(errorMessage).toContain('rate limited');
 	});
 });
