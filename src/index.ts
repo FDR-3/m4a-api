@@ -112,10 +112,10 @@ async function bundleProtocolPriceTransactions(request: Request, env: any): Prom
 	try
 	{
 		//Grab the raw binary array directly from the request strea
-    	const [tokenIds, hydratedTransactions] = await getTokenIdsAndSignedTransactionsFromMessageBuffer(request)
+    const [tokenIds, hydratedTransactions] = await getTokenIdsAndSignedTransactionsFromMessageBuffer(request)
 
 		const transactionSignerPubKey = validateIncomingTransactions(hydratedTransactions, program)
-		console.log("transactionSignerPubKey: ", transactionSignerPubKey.toBase58())
+		console.log("transactionSignerPubKey: ", transactionSignerPubKey.toBase58() + '\n')
 		
 		//Get USDC Value first
 		const usdcTrueValue = await calculateUsdcTrueValue(env)
@@ -124,7 +124,7 @@ async function bundleProtocolPriceTransactions(request: Request, env: any): Prom
 		const integerPart = priceStringClean.toString().slice(0, -18)
 		const formatedIntegerPart = Number(integerPart).toLocaleString('en-US')
 		const decimalPart = priceStringClean.toString().slice(-18)
-		console.log(`Current Calculated USDC Value: $${formatedIntegerPart}.${decimalPart}`)
+		console.log(`Current Calculated USDC Value: $${formatedIntegerPart}.${decimalPart}` + '\n')
 
 		//Query Jupiter V6 Routing Quotes for all other token values compared to USDC
 		//const data1 = await getUSDCPrices(tokenIds, usdcTrueValue, env)
@@ -445,14 +445,18 @@ async function getUSDCPrices(tokenIds: number[], usdcTrueValue: BN, env: any)
 				throw new Error(`Decimal entry not found in hash map for token: ${tokenMintAddress}`)
 
 			//Configure a trade size that has meaningful weight (e.g., 50 tokens)
-			const tokenAmountSimulatedSold = new BN(Number(tokenSellAmountsHashMap.get(tokenId)) * Math.pow(10, sellTokenDecimals))
+			const sellAmount = tokenSellAmountsHashMap.get(tokenId)
+			if(!sellAmount)
+				throw new Error(`Sell amount not found for for token: ${tokenMintAddress}`)
+
+			const tokenAmountSimulatedSoldBN = new BN(sellAmount * Math.pow(10, sellTokenDecimals))
 
 			const quoteResponse = await fetch("https://api.jup.ag/swap/v2/order?" +
 				new URLSearchParams(
 				{
 					inputMint: tokenMintAddress, //Non USDC Token
 					outputMint: USDC_MINT, //USDC
-					amount: Number(tokenAmountSimulatedSold).toString(), //simulate sell token amount
+					amount: tokenAmountSimulatedSoldBN.toString(), //simulate sell token amount
 					slippageBps: "0" //Pure spot check
 				}),
 				{ headers: { "x-api-key": env.JUPITER_API_KEY } }
@@ -479,10 +483,10 @@ async function getUSDCPrices(tokenIds: number[], usdcTrueValue: BN, env: any)
 			const quoteData: any = await quoteResponse.json()
 			const priceImpactPct = Math.abs(parseFloat(quoteData.priceImpactPct))
 
-			console.log(`Pool Price Impact for ${tokenAmountSimulatedSold} tokens: ${(priceImpactPct * 100).toFixed(4)}%`)
+			console.log(`Pool Price Impact for ${tokenAmountSimulatedSoldBN} tokens: ${(priceImpactPct * 100).toFixed(4)}%`)
 		
 			//SECURITY THRESHOLD: 
-			//If selling tokenAmountSimulatedSold amount has more than a 2.5% price impact, reject the oracle price.
+			//If selling tokenAmountSimulatedSoldBN amount has more than a 2.5% price impact, reject the oracle price.
 			//This stops thin-liquidity pools from being used to exploit the lending pool.
 			if(priceImpactPct > 0.025)
 				throw new Error(`Oracle rejected: High price impact (${(priceImpactPct * 100).toFixed(2)}%) indicates unsafe low liquidity or active manipulation.`)
@@ -490,25 +494,28 @@ async function getUSDCPrices(tokenIds: number[], usdcTrueValue: BN, env: any)
 			//2. CALCULATE THE SPOT PRICE
 			const rawOutAmount = new BN(quoteData.outAmount) //Raw USDC tokens received (6 decimals)
 			const usdcDecimals = new BN(1_000_000) // USDC's 6 decimal fractional scale
+			const tokenDecimals = tokenDecimalHashMap.get(tokenId)
+			if(tokenDecimals === undefined)
+				throw new Error(`Decimal entry not found in hash map for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
 
-      //The Native Decimals are irrelevant here because Jupiter already gave us the USDC 
-      //value for EXACTLY tokenAmountSimulatedSold amount. 
-      //1. rawOutAmount (6 dec) * usdcTrueValue (18 dec) = 24 decimals of scale
-      //2. Divide by tokensSold (50) = USD value of exactly 1 token (still 24 decimals)
-      //3. Divide by usdcDecimals (1,000,000) to drop 6 zeroes and perfectly land at 18 decimals!
-      const finalPrice18Decimals = rawOutAmount.mul(usdcTrueValue).div(tokenAmountSimulatedSold).div(usdcDecimals)
+      //Calculate the 18-decimal USD price of token:
+			//1. rawOutAmount (6 dec) * usdcTrueValue (18 dec) scales total USDC output to 24 decimals.
+			//2. Multiply by 10^tokenDecimals so dividing by raw base-unit tokenAmountSimulatedSoldBN
+			//   (humanAmount * 10^tokenDecimals) yields the price per whole token instead of per base unit.
+			//3. Divide by usdcDecimals (10^6) to convert from 6-decimal USDC raw units and land at 18 decimals.
+      const finalPrice18Decimals = rawOutAmount.mul(usdcTrueValue).mul(new BN(10).pow(new BN(tokenDecimals))).div((tokenAmountSimulatedSoldBN).mul(usdcDecimals))
 
       if(finalPrice18Decimals.lt(ZERO_BN))
         throw new Error(`The price can't be negative: ${finalPrice18Decimals}`)
 
 			data.push({ tokenId: tokenId, normalizedPrice18Decimals: finalPrice18Decimals })
 
-      //Pad string out to 19 characters to guarantee the slice logic functions cleanly below $1.00
-      const priceStringClean = finalPrice18Decimals.toString().padStart(19, '0')
-      const integerPart = priceStringClean.slice(0, -18)
-			const formatedIntegerPart = Number(integerPart).toLocaleString('en-US')
-      const decimalPart = priceStringClean.slice(-18)
-      console.log(`Price Normalized: $${formatedIntegerPart}.${decimalPart}`)
+			//Format for logging
+			//const displayPrice = finalPrice18Decimals.mul(new BN(10).pow(new BN(tokenDecimals)))
+			const priceStringClean = finalPrice18Decimals.toString().padStart(19, '0')
+			const integerPart = Number(priceStringClean.slice(0, -18)).toLocaleString('en-US')
+			const decimalPart = priceStringClean.slice(-18)
+			console.log(`Price Normalized: $${integerPart}.${decimalPart} for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})\n`)
 		}
 		else
 		{
@@ -618,14 +625,14 @@ async function getMultiSourcePrices(
     if(!sellTokenDecimals)
       throw new Error(`Decimal entry not found in hash map for token: ${tokenMintAddress}`)
 
-    const tokenAmountSimulatedSold = new BN(Number(tokenSellAmountsHashMap.get(tokenId)) * Math.pow(10, sellTokenDecimals))
+    const tokenAmountSimulatedSoldBN = new BN(Number(tokenSellAmountsHashMap.get(tokenId)) * Math.pow(10, sellTokenDecimals))
 
     //==========================================
     //FETCH FROM DIFFERENT SOURCES CONCURRENTLY
     //==========================================
     const [jupiterPrice, raydiumPrice/*, birdeyePrice*/] = await Promise.all([
-      fetchJupiterPrice(tokenMintAddress, tokenId, tokenAmountSimulatedSold, usdcTrueValue, env),
-			fetchRaydiumPrice(tokenMintAddress, tokenId, tokenAmountSimulatedSold, usdcTrueValue, env),
+      fetchJupiterPrice(tokenMintAddress, tokenId, tokenAmountSimulatedSoldBN, usdcTrueValue, env),
+			fetchRaydiumPrice(tokenMintAddress, tokenId, tokenAmountSimulatedSoldBN, usdcTrueValue, env),
 			//fetchBirdeyePrice(tokenMintAddress, tokenId, env)
       //fetchPythPrice(tokenId, env)
     ])
@@ -644,11 +651,7 @@ async function getMultiSourcePrices(
     results.push({ tokenId: tokenId, normalizedPrice18Decimals: validatedPrice })
 
     //Format for logging
-		const tokenDecimals = tokenDecimalHashMap.get(tokenId)
-		if(tokenDecimals === undefined)
-			throw new Error(`Decimal entry not found in hash map for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)//new BN requires tokenDecimals be defined
-		const displayPrice = validatedPrice.mul(new BN(10).pow(new BN(tokenDecimals)))
-    const priceStringClean = displayPrice.toString().padStart(19, '0')
+    const priceStringClean = validatedPrice.toString().padStart(19, '0')
     const integerPart = Number(priceStringClean.slice(0, -18)).toLocaleString('en-US')
     const decimalPart = priceStringClean.slice(-18)
     console.log(`✅ Consensus Price Approved: $${integerPart}.${decimalPart} for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})\n`)
@@ -663,7 +666,7 @@ async function getMultiSourcePrices(
 async function fetchJupiterPrice(
   tokenMintAddress: string, 
 	tokenId: number,
-  tokenAmountSimulatedSold: BN,
+  tokenAmountSimulatedSoldBN: BN,
   usdcTrueValue: BN, 
   env: any
 ): Promise<BN>
@@ -676,7 +679,7 @@ async function fetchJupiterPrice(
 			new URLSearchParams({
 				inputMint: tokenMintAddress,
 				outputMint: USDC_MINT,
-				amount: tokenAmountSimulatedSold.toString(),
+				amount: tokenAmountSimulatedSoldBN.toString(),
 				slippageBps: "0"
 			}),
 			{ headers: { "x-api-key": env.JUPITER_API_KEY } }
@@ -728,14 +731,14 @@ async function fetchJupiterPrice(
 
   const rawOutAmount = new BN(data.outAmount)
   const usdcDecimals = new BN(1_000_000)
-	const price = rawOutAmount.mul(usdcTrueValue).div(tokenAmountSimulatedSold).div(usdcDecimals)
 	const tokenDecimals = tokenDecimalHashMap.get(tokenId)
 	if(tokenDecimals === undefined)
-		throw new Error(`Decimal entry not found in hash map for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)//new BN requires tokenDecimals be defined
-	const displayPrice = price.mul(new BN(10).pow(new BN(tokenDecimals)))
+		throw new Error(`Decimal entry not found in hash map for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
+
+	const price = rawOutAmount.mul(usdcTrueValue).mul(new BN(10).pow(new BN(tokenDecimals))).div((tokenAmountSimulatedSoldBN).mul(usdcDecimals))
 
 	//Format for logging
-	const priceStringClean = displayPrice.toString().padStart(19, '0')
+	const priceStringClean = price.toString().padStart(19, '0')
 	const integerPart = Number(priceStringClean.slice(0, -18)).toLocaleString('en-US')
 	const decimalPart = priceStringClean.slice(-18)
 	console.log(`✅ Jupiter Price: $${integerPart}.${decimalPart} for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
@@ -749,7 +752,7 @@ async function fetchJupiterPrice(
 async function fetchRaydiumPrice(
   tokenMintAddress: string,
 	tokenId: number,
-  tokenAmountSimulatedSold: BN,
+  tokenAmountSimulatedSoldBN: BN,
   usdcTrueValue: BN,
   env: any
 ): Promise<BN>
@@ -762,7 +765,7 @@ async function fetchRaydiumPrice(
 			new URLSearchParams({
 				inputMint: tokenMintAddress,
 				outputMint: USDC_MINT,
-				amount: tokenAmountSimulatedSold.toString(),
+				amount: tokenAmountSimulatedSoldBN.toString(),
 				slippageBps: "0",
 				txVersion: "V0"
 			})
@@ -805,14 +808,14 @@ async function fetchRaydiumPrice(
 
   const rawOutAmount = new BN(data.data.outputAmount)
   const usdcDecimals = new BN(1_000_000)
-	const price = rawOutAmount.mul(usdcTrueValue).div(tokenAmountSimulatedSold).div(usdcDecimals)
 	const tokenDecimals = tokenDecimalHashMap.get(tokenId)
 	if(tokenDecimals === undefined)
-		throw new Error(`Decimal entry not found in hash map for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)//new BN requires tokenDecimals be defined
-	const displayPrice = price.mul(new BN(10).pow(new BN(tokenDecimals)))
+		throw new Error(`Decimal entry not found in hash map for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
+
+	const price = rawOutAmount.mul(usdcTrueValue).mul(new BN(10).pow(new BN(tokenDecimals))).div((tokenAmountSimulatedSoldBN).mul(usdcDecimals))
 
 	//Format for logging
-	const priceStringClean = displayPrice.toString().padStart(19, '0')
+	const priceStringClean = price.toString().padStart(19, '0')
 	const integerPart = Number(priceStringClean.slice(0, -18)).toLocaleString('en-US')
 	const decimalPart = priceStringClean.slice(-18)
 	console.log(`✅ Raydium Price: $${integerPart}.${decimalPart} for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
@@ -897,7 +900,7 @@ function validateConsensusPrices(prices: priceSource[], tokenId: number): BN
     //Calculate deviation in basis points: (diff * 10000) / median
     const deviationBps = diff.mul(new BN(10000)).div(median)
 		console.log("MAX_DEVIATION_BPS: ", `(${MAX_DEVIATION_BPS / 100}%).`)
-		console.log("deviationBps: ", `(${deviationBps.toNumber() / 100}%).`)
+		console.log(`${prices[i].priceSourceName} deviationBps: `, `(${deviationBps.toNumber() / 100}%).`)
 
     if(deviationBps.gt(new BN(MAX_DEVIATION_BPS)))
       throw new Error(`🚨 ORACLE SECURITY ALERT: ${prices[i].priceSourceName} price source for token ${tokenNamesHashMap.get(tokenId)} deviates by ${(deviationBps.toNumber() / 100).toFixed(2)}% from median, exceeding safety limit (${MAX_DEVIATION_BPS / 100}%). Rejecting prices`)
