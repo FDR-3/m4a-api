@@ -132,8 +132,9 @@ export function validateIncomingTransactions(txs: VersionedTransaction[], progra
   if(sequence.length === 0)
     throw new Error("Oracle Rejected: No protocol instructions found in the transaction bundle.\nIs the Program ID correct in the IDL file?")
 
+  console.log("User Instructions: ", sequence.map(ix => ix.name))
+
   // --- PHASE 2: SEQUENCE STATE & PARAMETER VALIDATION ---
-  
   //Count specific instruction occurrences across the bundle
   const totalNewMonthlyStatementIx = sequence.filter(ix => ix.name === "createNewMonthlyStatement").length
 
@@ -229,7 +230,7 @@ export function validateIncomingTransactions(txs: VersionedTransaction[], progra
     }
   }
 
-  console.log("✅ Transaction Structure Verified!")
+  console.log("✅ Transaction Structure Verified!\n")
 
   return transactionSignerPubKey
 }

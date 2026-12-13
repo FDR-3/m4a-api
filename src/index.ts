@@ -90,7 +90,9 @@ export default
 } satisfies ExportedHandler<Env>
 
 async function bundleProtocolPriceTransactions(request: Request, env: any): Promise<Response>
-{console.log("Received request for bundleProtocolPriceTransactions: \n", request)
+{
+	console.log("Received request for bundleProtocolPriceTransactions: \n", request, '\n')
+
 	const program = getAnchorWorkSpace(env)
 
 	if(MAINTENANCE_MODE)
@@ -132,7 +134,7 @@ async function bundleProtocolPriceTransactions(request: Request, env: any): Prom
 
 		//Get median data from Jupiter, Raydium, and Birdeye
 		const data2 = await getMultiSourcePrices(tokenIds, usdcTrueValue, env)
-		console.log("data2: ", data2)
+		//console.log("data2: ", data2)
 
 		/*Using api endpoint below instead of sdk since this wasn't working when deployed to cloud flare's server
 		var searcherClient
@@ -159,7 +161,6 @@ async function bundleProtocolPriceTransactions(request: Request, env: any): Prom
 
 		const payload = buildOraclePricePayload(data2, slot)
 
-		console.log("Signer: ", transactionSignerPubKey.toBase58())
 		const createTempOraclePriceDataInstruction = await program.methods.createTempOraclePriceData(payload)
       .accounts({ lendingUserAddress: transactionSignerPubKey })
 			.instruction()
@@ -325,7 +326,7 @@ async function getTokenIdsAndSignedTransactionsFromMessageBuffer(request: Reques
 	const tokenIds: number[] = []
 	const hydratedTransactions: VersionedTransaction[] = []
 	console.log("SERVER: Incoming request content-length header =", request.headers.get("content-length"))
-	console.log("SERVER: Received arrayBuffer byteLength =", arrayBuffer.byteLength)
+	console.log("SERVER: Received arrayBuffer byteLength =", arrayBuffer.byteLength, '\n')
 
 	let offset = 0
 
