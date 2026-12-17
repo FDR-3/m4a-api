@@ -17,7 +17,8 @@ export function getAnchorWorkSpace(env: any): anchor.Program
   var connection: Connection
   if(DEV_MODE)
     //connection = new Connection("https://api.testnet.solana.com", "processed")
-    connection = new Connection(env.QUICK_NODE_TEST_URL, "processed")
+    connection = new Connection(env.GET_BLOCK_TEST_URL, "processed")
+    //connection = new Connection(env.QUICK_NODE_TEST_URL, "processed")
     //connection = new Connection("http://127.0.0.1:8899", "processed")
   else
     connection = new Connection("https://mainnet.helius-rpc.com/?api-key=" + env.HELIUS_API_KEY, "processed")

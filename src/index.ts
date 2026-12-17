@@ -35,7 +35,7 @@ enum PriceSourceIndex
 {
 	Jupiter = 1,
 	Raydium = 2,
-	Birdeye = 3
+	Carbium = 3
 }
 
 type priceSource =
@@ -132,7 +132,7 @@ async function bundleProtocolPriceTransactions(request: Request, env: any): Prom
 		//const data1 = await getUSDCPrices(tokenIds, usdcTrueValue, env)
 		//console.log("data1: ", data1)
 
-		//Get median data from Jupiter, Raydium, and Birdeye
+		//Get median data from Jupiter, Raydium, and Carbium
 		const data2 = await getMultiSourcePrices(tokenIds, usdcTrueValue, env)
 		//console.log("data2: ", data2)
 
@@ -443,12 +443,12 @@ async function getUSDCPrices(tokenIds: number[], usdcTrueValue: BN, env: any)
 		{
 			const sellTokenDecimals =  tokenDecimalHashMap.get(tokenId)
 			if(!sellTokenDecimals)
-				throw new Error(`Decimal entry not found in hash map for token: ${tokenMintAddress}`)
+				throw new Error(`Decimal entry not found in hash map for token: ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
 
 			//Configure a trade size that has meaningful weight (e.g., 50 tokens)
 			const sellAmount = tokenSellAmountsHashMap.get(tokenId)
 			if(!sellAmount)
-				throw new Error(`Sell amount not found for for token: ${tokenMintAddress}`)
+				throw new Error(`Sell amount not found for for token: ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
 
 			const tokenAmountSimulatedSoldBN = new BN(sellAmount * Math.pow(10, sellTokenDecimals))
 
@@ -624,16 +624,21 @@ async function getMultiSourcePrices(
 
     const sellTokenDecimals = tokenDecimalHashMap.get(tokenId)
     if(!sellTokenDecimals)
-      throw new Error(`Decimal entry not found in hash map for token: ${tokenMintAddress}`)
+      throw new Error(`Decimal entry not found in hash map for token: ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
 
-    const tokenAmountSimulatedSoldBN = new BN(Number(tokenSellAmountsHashMap.get(tokenId)) * Math.pow(10, sellTokenDecimals))
+		const tokenSellAmount = tokenSellAmountsHashMap.get(tokenId)
+		if(!tokenSellAmount)
+      throw new Error(`Sell amount entry not found in hash map for token: ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
+
+    const tokenAmountSimulatedSoldBN = new BN(tokenSellAmount * Math.pow(10, sellTokenDecimals))
 
     //==========================================
     //FETCH FROM DIFFERENT SOURCES CONCURRENTLY
     //==========================================
-    const [jupiterPrice, raydiumPrice/*, birdeyePrice*/] = await Promise.all([
+    const [jupiterPrice, raydiumPrice, carbiumPrice] = await Promise.all([
       fetchJupiterPrice(tokenMintAddress, tokenId, tokenAmountSimulatedSoldBN, usdcTrueValue, env),
 			fetchRaydiumPrice(tokenMintAddress, tokenId, tokenAmountSimulatedSoldBN, usdcTrueValue, env),
+			fetchCarbiumPrice(tokenMintAddress, tokenId, tokenAmountSimulatedSoldBN, usdcTrueValue, env)
 			//fetchBirdeyePrice(tokenMintAddress, tokenId, env)
       //fetchPythPrice(tokenId, env)
     ])
@@ -641,7 +646,7 @@ async function getMultiSourcePrices(
     const prices: priceSource[] = [
       { priceIndex: PriceSourceIndex.Jupiter, priceSourceName: "Jupiter", price: jupiterPrice },
       { priceIndex: PriceSourceIndex.Raydium, priceSourceName: "Raydium", price: raydiumPrice },
-      /*{ priceIndex: PriceSourceIndex.Birdeye, priceSourceName: "Birdeye", price: birdeyePrice }*/
+      { priceIndex: PriceSourceIndex.Carbium, priceSourceName: "Carbium", price: carbiumPrice }
     ]
 
     //==========================================
@@ -825,63 +830,80 @@ async function fetchRaydiumPrice(
 }
 
 /*
-* SOURCE 3: Birdeye Price API
+* SOURCE 3: Carbium Price API
 */
-async function fetchBirdeyePrice(tokenMintAddress: string, tokenId: number, env: any): Promise<BN> 
+async function fetchCarbiumPrice(
+  tokenMintAddress: string,
+	tokenId: number,
+  tokenAmountSimulatedSoldBN: BN,
+  usdcTrueValue: BN,
+  env: any
+): Promise<BN>
 {
-  const response = await fetch(`https://public-api.birdeye.so/defi/price?address=${tokenMintAddress}`, {
-    headers: { "X-API-KEY": env.BIRDEYE_API_KEY || "" }})
+	var response 
 
-  if(!response.ok)
-		throw new Error(`Source 3 (Birdeye) quote failed for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
+	for(var i=1; i<=MAX_RETRY_FETCH; i++)
+  {
+		response = await fetch("https://services.carbium.sh", {
+      method: "POST",
+      headers: { "x-api-key": env.CARBIUM_API_KEY },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "quote",
+        params: [
+          {
+            src_mint: tokenMintAddress,
+            dst_mint: USDC_MINT,
+            amount_in: tokenAmountSimulatedSoldBN.toString(),
+            slippage_bps: 0
+          }
+        ]
+      })
+    })
 
+		if(!response.ok)
+		{
+			const errorMessage = await response.text()
+
+			if(errorMessage.includes("429"))
+			{
+				console.log(`Carbium returned 429 error: retrying in ${RETRY_TIME_OUT*i*2/1000} seconds`)
+				await sleep(RETRY_TIME_OUT*i*2)//Exponential backoff, but shouldn't be too long for a stale ass price quote.
+				continue
+			}
+			else
+				throw new Error(`Source 3 (Carbium) quote failed for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})\n${errorMessage}`)
+		}
+
+		break
+	}
+
+	if(response === undefined)
+		throw new Error(`Source 3 (Carbium) quote unavailable for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
+	
   const data: any = await response.json()
-  const usdPrice = data?.data?.value
-  if(usdPrice === undefined || usdPrice === null) 
-    throw new Error(`Source 3 (Birdeye) quote not found for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
+	//console.log(`\nCarbium raw data: ${JSON.stringify(data)}`)
 
-  //Convert float price to 18-decimal BN safely
-  const priceString = Number(usdPrice).toFixed(18)
-  const [integerPart, fractionalPart] = priceString.split('.')
-  return new BN(integerPart).mul(NORMALIZER_18_DECIMALS).add(new BN(fractionalPart))
+  if(data?.result?.destAmountOut === undefined || data?.result?.destAmountOut === null)
+		throw new Error(`Source 3 (Carbium) quote unavailable for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
+
+  const rawOutAmount = new BN(data.result.destAmountOut)
+  const usdcDecimals = new BN(1_000_000)
+	const tokenDecimals = tokenDecimalHashMap.get(tokenId)
+	if(tokenDecimals === undefined)
+		throw new Error(`Decimal entry not found in hash map for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
+
+	const price = rawOutAmount.mul(usdcTrueValue).mul(new BN(10).pow(new BN(tokenDecimals))).div((tokenAmountSimulatedSoldBN).mul(usdcDecimals))
+
+	//Format for logging
+	const priceStringClean = price.toString().padStart(19, '0')
+	const integerPart = Number(priceStringClean.slice(0, -18)).toLocaleString('en-US')
+	const decimalPart = priceStringClean.slice(-18)
+	console.log(`✅ Carbium Price: $${integerPart}.${decimalPart} for ${tokenNamesHashMap.get(tokenId)} (${tokenMintAddress})`)
+
+  return price
 }
-
-/*
-* SOURCE 2: Pyth Network Price Feed API
-*/
-/*async function fetchPythPrice(tokenId: number, env: any): Promise<BN>
-{
-  const pythPriceId = pythPriceIdHashMap.get(tokenId) //Map your token ID to Pyth Price ID hex
-  if(!pythPriceId)
-		throw new Error(`Pyth price ID missing for token ID ${tokenId}`)
-
-  const response = await fetch(`https://hermes.pyth.network/v2/updates/price/latest?ids[]=${pythPriceId}`)
-  if(!response.ok)
-		throw new Error(`Source 2 (Pyth) request failed for token ID ${tokenId}`)
-
-  const data: any = await response.json()
-  const priceData = data.parsed?.[0]?.price
-  if(!priceData)
-		throw new Error(`Source 2 (Pyth) returned invalid structure for token ID ${tokenId}`)
-
-  const rawPrice = new BN(priceData.price)
-  const expo = Math.abs(priceData.expo)
-
-  //Normalize Pyth price to 18 decimals
-  //Pyth price = rawPrice * 10^expo. We want 18 decimals scale.
-  let normalized: BN
-  if(expo === 18)
-    normalized = rawPrice
-  else if(expo < 18)
-    normalized = rawPrice.mul(new BN(10).pow(new BN(18 - expo)))
-  else
-    normalized = rawPrice.div(new BN(10).pow(new BN(expo - 18)))
-
-  if(normalized.lte(ZERO_BN))
-		throw new Error(`Source 2 (Pyth) returned non-positive price`)
-
-  return normalized
-}*/
 
 /*
 * Validates that all price sources agree within the maximum 1.5% allowable deviation.
@@ -893,6 +915,8 @@ function validateConsensusPrices(prices: priceSource[], tokenId: number): BN
   const sorted = [...prices].sort((a, b) => (a.price.gt(b.price) ? 1 : -1))
   const median = sorted[Math.floor(sorted.length / 2)].price
 
+	console.log("MAX_DEVIATION_BPS: ", `(${MAX_DEVIATION_BPS / 100}%).`)
+
   for(let i = 0; i < prices.length; i++)
 	{
     const price = prices[i].price
@@ -900,9 +924,9 @@ function validateConsensusPrices(prices: priceSource[], tokenId: number): BN
     
     //Calculate deviation in basis points: (diff * 10000) / median
     const deviationBps = diff.mul(new BN(10000)).div(median)
-		console.log("MAX_DEVIATION_BPS: ", `(${MAX_DEVIATION_BPS / 100}%).`)
+		
 		console.log(`${prices[i].priceSourceName} deviationBps: `, `(${deviationBps.toNumber() / 100}%).`)
-
+		
     if(deviationBps.gt(new BN(MAX_DEVIATION_BPS)))
       throw new Error(`🚨 ORACLE SECURITY ALERT: ${prices[i].priceSourceName} price source for token ${tokenNamesHashMap.get(tokenId)} deviates by ${(deviationBps.toNumber() / 100).toFixed(2)}% from median, exceeding safety limit (${MAX_DEVIATION_BPS / 100}%). Rejecting prices`)
   }
