@@ -100,6 +100,8 @@ async function checkJupiterUSDCPrice(env: any)
 
 		if(currentDeviation.gte(deviationLimit))
 			throw new Error("🚨 ALERT: Jupiter USDC check, USDC or USDS is depegged")
+
+    console.log("✅ Jupiter USDC Peg Check Passed")
 	}
 	catch(err: any)
 	{
@@ -171,6 +173,8 @@ async function checkRaydiumUSDCPrice(env: any)
 
 		if(currentDeviation.gte(deviationLimit))
 			throw new Error("🚨 ALERT: Raydium USDC check, USDC or USDS is depegged")
+
+    console.log("✅ Raydium USDC Peg Check Passed")
   }
   catch(err: any)
   {
@@ -241,6 +245,8 @@ async function checkCarbiumUSDCPrice(env: any)
 
 		if(currentDeviation.gte(deviationLimit))
 			throw new Error("🚨 ALERT: Carbium USDC check, USDC or USDS is depegged")
+
+    console.log("✅ Carbium USDC Peg Check Passed")
   }
   catch(err: any)
   {
